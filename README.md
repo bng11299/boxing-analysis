@@ -14,9 +14,27 @@ initial deliverable, and it depends on nothing else in the project succeeding.
 | Pipeline | Built, validated, and **run on the real corpus** (2026-09-02) |
 | Tests | Plain-script suites in `tests/`, weighted toward the loader and feature trust boundaries |
 | Real corpus | Obtained 2026-09-02. **It is not what the paper describes** — see below |
-| Reported results | **Current numbers: [`docs/RESULTS.md`](docs/RESULTS.md)**, on the athlete-disjoint split V2/V3/V5/V9 (O55). The first baselines below are kept as reported in September 2026, on the older video-disjoint V2/V5/V9 split. **Not** the paper's official split |
+| Reported results | **Current numbers: [`docs/RESULTS.md`](docs/RESULTS.md)**, on the athlete-disjoint split V2/V3/V5/V9 (O55). A summary is below. The first baselines after it are kept as reported in September 2026, on the older video-disjoint V2/V5/V9 split. **Not** the paper's official split |
 
-## First baselines
+## Current results
+
+Six punch classes. Trained on 2,970 clips (V1/V4/V7/V8/V10) and tested on 1,787
+clips (V2/V3/V5/V9). No person appears on both sides. The test videos show three
+people. Values are means of seeds 0-2, from rows 1f and 1h of
+[`docs/RESULTS.md`](docs/RESULTS.md).
+
+| Arm | Model | Accuracy | Macro F1 |
+|---|---|---:|---:|
+| Floor | commonest type | 0.310 | 0.079 |
+| Floor | static-pose (one observed frame) | 0.488 | 0.264 |
+| Interpretable | random forest | 0.674 | 0.494 |
+| Learned | **ST-GCN++, pretrained on NTU-120** | **0.772** | **0.633** |
+
+Pretrained ST-GCN++ is ahead of the random forest by 0.124 to 0.159 macro F1.
+The 95% interval excludes zero for every seed (row 1i). These intervals resample
+clips, not people, so they do not show how results vary between boxers.
+
+## First baselines (September 2026, old split, superseded)
 
 Six punch classes, 4,757 clips from the nine pre-segmented videos, 30 epochs,
 seed 0, CPU. Held out V2/V5/V9 (976 clips, 20.5%).
@@ -35,13 +53,14 @@ seed 0, CPU. Held out V2/V5/V9 (976 clips, 20.5%).
 | Interpretable | SVM-RBF | 0.645 | 0.499 |
 | Learned | ST-GCN | 0.552 | 0.407 |
 
-**The cost of interpretability is negative here: −0.103 macro F1.** The random
-forest over named temporal features beats the learned graph model, so on this
-corpus interpretability is not paid for in accuracy. Its most important features
-are rear-hand reach, elbow range and mean speed — which is what a coach would
-say separates these punches.
+**On this old split, and with no pretraining, the cost of interpretability was
+negative: −0.103 macro F1.** The random forest over named temporal features beat
+the learned graph model. The current results above reverse this: pretrained
+ST-GCN++ is ahead of the random forest. On the old split, the forest's most
+important features were rear-hand reach, elbow range and mean speed — which is
+what a coach would say separates these punches.
 
-### Is that comparison fair? (2026-09-07)
+### Was that comparison fair? (2026-09-07, old split)
 
 The obvious objection is that the learned arm was handicapped, so it was given
 every advantage that could be given and re-run:
@@ -160,11 +179,18 @@ below, trust the probe and not this README.
 
 ## Validating without the corpus
 
-```bash
-python -m pip install -r requirements.txt
-python tests/test_pipeline.py
-python cli/run_baseline.py --synthetic
+On Windows with Python 3.13, run these from the repo root in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup-env.ps1 -Torch cpu -NoPose
+.\.venv\Scripts\python.exe tests\test_pipeline.py
+.\.venv\Scripts\python.exe cli\run_baseline.py --synthetic
 ```
+
+The setup script creates `.venv`. `-Torch cpu` installs the CPU build of PyTorch,
+and `-NoPose` skips the pose model, which these two checks do not need. Do not run
+`pip install -r requirements.txt` on its own: it pins `torch==2.13.0+cpu`, which
+is on the PyTorch package index and not on PyPI, so pip cannot find it.
 
 The synthetic run exercises every stage. Its accuracy figures are meaningless as
 statements about boxing — the fixtures are trivially separable by construction —

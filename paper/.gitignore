@@ -1,0 +1,14 @@
+# From the Oxy comps template, plus the allow line for vector figures.
+*.pdf
+!figures/*.pdf
+*.zip
+*.rar
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.xml

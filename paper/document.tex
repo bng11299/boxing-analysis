@@ -1,0 +1,516 @@
+% Skeleton from the Oxy CS comps paper template (justinnhli/oxy-cs-comps-paper-template).
+% Draft body added from the section briefs; red checks require author verification.
+% Appendix A remains unchanged at the author request.
+% Table numbers come from docs/RESULTS.md (the row is named above each table) or from
+% results/sweep-athlete-disjoint-2026-10-27/seed{0,1,2}.json.
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage{oxycomps}
+
+\usepackage{xurl}
+\usepackage{tabularx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\urlstyle{same}
+\AtBeginBibliography{\raggedright}
+\widowpenalty=10000
+\clubpenalty=10000
+\displaywidowpenalty=10000
+\raggedbottom
+
+
+\newcommand{\fixme}[2][]{#2}
+\renewcommand{\fixme}[2][]{\textcolor{red}{#2}}
+
+\bibliography{references}
+
+\pdfinfo{
+    /Title (PosePunch: Single-Camera Analysis of Boxing Video)
+    /Author (Brendan Ng)
+}
+
+\title{PosePunch: Single-Camera Analysis of Boxing Video}
+\author{Brendan Ng}
+\affiliation{Occidental College}
+\email{bng@oxy.edu}
+
+\begin{document}
+
+\maketitle
+
+\section{Introduction and Problem Context}
+\label{sec:intro}
+In martial arts tournaments, the elimination style bracket creates situations where an opponent can be named just hours before a bout, leaving little time to study their movement. I have encountered this problem through my own experience in Sanda and Muay Thai tournaments. That experience motivates this project, but I do not claim competitive experience specifically in boxing. Studying an opponent usually means watching film, which takes hours that a bracket does not leave, and film of the opponent is not always available in advance. A phone, however, can record the opponent's earlier bouts at the same event. Software could then turn that recording into a list of punches with their times, hands and types. Such a list is a first step rather than a scouting report: a later system could build on it to describe a fighter's style, most common punches and favourite combinations, and deciding what those patterns mean for an upcoming bout would still require a person's judgement. This paper builds and tests the list; the report is future work.
+
+Coaches already use video within performance analysis \cite{wright2012coaches}. Investment in analytics varies between sports clubs, and some services exceed most clubs' budgets, although lower-payroll teams have also used analytics to compete \cite{foster2021playing}. Computer vision is already used to analyse sport \cite{thomas2017computer}. These considerations shaped the problem I chose to study. I wanted to investigate analysis from an ordinary camera, with processing on the user's own computer. The intended setting is someone working with a recording they can obtain and inspect. Whether the resulting report actually helps a coach or athlete is a separate question, which this project does not measure. The evaluation instead addresses the movements the software can find and name from that recording.
+
+Boxing creates several difficulties for this approach. Punches are short, so finding their times matters as well as naming their types. A single camera loses depth, which limits what can be inferred from a movement's image. Labelled examples from new boxers are also scarce \cite{kumar2025boxingvi,davis2015activity}. A model can appear successful when tested on more clips of a person it has already seen. The question here is harder: whether it can name punches from people excluded from its training examples. Even then, a correct answer for a pre-cut clip does not establish that the system can find that clip in continuous footage.
+
+The working scope is solo video of one boxer. Software estimates body joints, finds candidate punches, selects a short stretch around each candidate, and names its type. The outputs are punch times, types, a report and an overlay video. Scouting an opponent is the long-term motivation, rather than an achieved result. I also investigated the additional problem of telling two boxers apart in a bout. Those experiments test the limits of extending the solo pipeline; they do not establish a working per-boxer reporting system.
+
+The context led to concrete design choices. Low cost motivated the use of one phone camera. Privacy motivated processing on the user's own computer. The possibility of producing a convincing but wrong report motivated explicit comparisons with simple floors: baselines that need no skill of the kind under examination. I also used pass marks fixed before testing for specific proposed changes, with an exception for the ring-floor test discussed later. Reporting failed tests is part of this design. A method that fails its stated bar should not quietly become part of the system because one of its other scores looks promising.
+
+I organise the evaluation around four questions:
+\begin{enumerate}
+\item Can a model name punch types for people it has not seen, above a one-frame floor?
+\item What do hand-built, explainable features cost?
+\item Can a simple rule find punches in continuous video?
+\item Can the system report on each boxer in a two-person bout?
+\end{enumerate}
+The questions separate naming a supplied movement, finding movements, and assigning them to people. Success at one stage does not answer the others. This distinction also determines which scores can support a claim about the complete pipeline.
+
+Naming beats its floor unevenly, finding is the pipeline's bottleneck, and telling two boxers apart is not yet reliable. The work comprises a data audit, a model comparison, event finding, a full pipeline, and tests of identity methods. No earlier punch-type classification result on BoxingVI was found in the search checked on 7 November 2026. That dated search supports the contribution's context without establishing a claim to be the first such result ever produced.
+
+\section{Technical Background}
+\label{sec:background}
+
+The system names six punch types: jab, cross, lead hook, rear hook, lead uppercut and rear uppercut. Lead and rear describe the hands relative to the boxer's stance. The lead hand is the front hand: the left for an orthodox boxer and the right for a southpaw. A jab and a lead hook use the lead hand; a cross and a rear hook use the rear hand. The same distinction separates the two uppercuts. Straight punches travel forward, hooks travel sideways, and uppercuts travel upward. These descriptions distinguish a punch's hand from its path. Naming the hand correctly is therefore only part of naming the type correctly. This distinction becomes useful when interpreting errors: confusing a rear hook with a cross retains the hand but changes the path. Throughout the paper, naming means assigning one of these types, while finding means locating a punch in continuous video.
+
+\subsection{Pose Estimation}
+Pose estimation locates body joints in an image. The representation used here contains 17 joints per person in the COCO layout \cite{lin2014coco}. Each joint has an $(x,y)$ position within a frame. A sequence of these positions describes the visible movement of a skeleton without retaining the image as the classifier's input. The positions are estimates, so the representation is the pose model's account of a movement rather than a direct measurement of the body.
+
+Two broad families differ in how they associate joints with people. Bottom-up methods first find joints across the image and then group those joints into people \cite{cao2021openpose}. Top-down methods first find each person and then estimate that person's joints \cite{fang2023alphapose}. This distinction concerns the estimation stage; the later punch classifier receives joint positions.
+
+The positions used here are two-dimensional. Depth is lost in the image, so a punch toward the camera and a punch across the body can look similar. A change in the visible skeleton does not uniquely specify the underlying movement through space. This limitation matters when interpreting the rear-hook errors later in the paper. It supplies a possible explanation, rather than demonstrating that depth loss caused those errors.
+
+\subsection{Classifying a Moving Skeleton}
+Supervised learning fits a model using labelled training examples. Here, each example is a short sequence of joint positions, and its label is one of the six punch types. Evaluation uses test examples excluded from training. Overfitting occurs when a model fits its training examples but performs worse on new data. Keeping test people separate asks whether the learned distinctions extend beyond the people used to fit the model.
+
+Hand-built features summarise the sequence through measurements chosen in advance. I compare two classical classifiers using such measurements. A random forest combines many decision trees whose predictions vote for a class \cite{breiman2001forests}. A support vector machine, abbreviated SVM, finds a boundary with the widest margin between classes \cite{cortes1995svm}. These approaches separate the design of the measurements from learning how those measurements distinguish punch types.
+
+A skeleton can also be represented as a graph. Joints are nodes. Edges join connected body parts within a frame and connect a joint to itself across frames. A graph convolution updates a joint's features using its neighbours \cite{yan2018stgcn}. A simplified single-partition expression is
+\[
+H^{(l+1)} = \sigma\left(\hat{D}^{-1/2}\hat{A}\hat{D}^{-1/2} H^{(l)} W^{(l)}\right).
+\]
+Here, $H^{(l)}$ contains the joint features at layer $l$, and $H^{(l+1)}$ contains the updated features. The adjacency matrix $\hat{A}$ describes the skeleton with self-connections added. Its degree matrix $\hat{D}$ scales contributions according to the number of neighbours. The matrix $W^{(l)}$ contains learned weights, and $\sigma$ is a nonlinear function. ST-GCN partitions the adjacency structure; the expression above simplifies that operation. A temporal convolution combines each joint across nearby frames.
+
+Pretraining starts with weights learned on a larger collection of other actions, here NTU RGB+D 120 \cite{liu2020ntu120}, before training on boxing. It offers a starting point when the target data is small. Comparing the same network with and without those initial weights tests their contribution under the chosen training settings.
+
+\subsection{Finding Events in Continuous Video}
+Finding an event starts from a signal that changes over time. Here the signal is wrist speed. A peak is a local maximum, a threshold removes small peaks, and a minimum gap prevents nearby peaks from being counted separately. These choices turn a movement signal into a list of candidate times. The minimum gap also has a cost: two real events closer than the gap become one detection.
+
+Tracking addresses a different question: which person continues across frames. A tracker links detections of a person under one track number \cite{zhang2022bytetrack}. When people cross or leave the frame, a track can break or its number can move to another person. Such an identity swap can assign a punch to the wrong boxer even when the punch's time and type are correct. Per-boxer reporting therefore requires identity checks in addition to finding and naming checks.
+
+\section{Prior Work}
+\label{sec:prior}
+
+\subsection{Recognising Punches}
+Earlier work recognises punches using different kinds of observations. Depth-camera research studies fine-grained boxing punches from depth imagery \cite{kasiri2017punches}. Work on upper-limb kinematics uses body-worn sensors to recognise and classify punches \cite{manoharan2025punch}. Another study estimates skeletons from synthetic boxing videos generated by a 3D simulation, then classifies punch types and whether punches hit \cite{watanabe2024punch}. These settings address related movements, but their inputs do not define the same evaluation problem as an ordinary single-camera recording. I therefore use them to position the choice of input, without ranking their reported numbers against mine.
+
+The distinction matters for the intended use. A method that requires a special sensor starts with information that the proposed video input does not provide. A result from a different recording setting likewise does not establish performance on the footage considered here. I chose one ordinary camera as the input and joint positions as the representation passed to the classifier. This choice sets the information available to the system and the limits within which its results must be interpreted.
+
+Video-based work includes punch detection with a single static camera \cite{stefanski2024boxing} and fine-grained action classification for tactical sports \cite{lai2024facts}. BoxingVI provides punch-type labels and joint positions but reports no classification results \cite{kumar2025boxingvi}. These contributions concern different tasks. Locating a punch and naming a supplied clip answer different questions, even when both operate on boxing footage. A direct numerical ranking would conceal that difference. For this project, BoxingVI supplies the common data on which I compare naming methods. Continuous-video tests then examine the additional finding stage, so the model comparison and the complete pipeline are evaluated separately. This separation also keeps the interpretation specific: a model given the correct interval has not demonstrated that it can identify that interval in a longer recording.
+
+\subsection{Skeleton-Based Action Recognition}
+Skeleton-based action recognition provides models that learn from the arrangement and movement of joints. ST-GCN introduces spatial and temporal graph convolutions for that representation \cite{yan2018stgcn}. Adaptive graph approaches extend this line of work \cite{shi2019twostream}, while ST-GCN++ and the associated training practices provide the main learned model used here \cite{duan2022pyskl}. PoseC3D offers a different representation based on joint heatmaps \cite{duan2022revisiting}. These alternatives matter because choosing a representation also shapes the resources needed to train and evaluate it.
+
+I chose ST-GCN++ because it operates on joint coordinates and can be trained on a CPU. PoseC3D training requires a GPU in the scope considered for this project, so I leave it as future work. This is a resource-based choice, rather than a measured claim that coordinate models outperform heatmap models on these data. I did not run that comparison.
+
+The model selection also enables a comparison within the same network: training ST-GCN++ from scratch or starting from pretrained weights. That comparison addresses the role of pretraining under a shared setup. A compact ST-GCN is included separately, but differences in its settings prevent treating it as an isolated test of network design.
+
+\subsection{Evaluation on Unseen People}
+Evaluation must resemble the intended use on people excluded from training. Splitting records instead of people can inflate measured performance \cite{saeb2017usecase}, and leakage is a wider problem in machine-learning research \cite{kapoor2023leakage}. Writing a test plan before scoring can help guard against adapting choices to test outcomes \cite{hofman2023preregistration}. These principles provide a framework for interpreting my evaluation; I do not claim that reading these papers originally caused the design choices.
+
+I split the naming data by person and used predefined pass marks for specific tests. The ring-floor test is an exception: its bar was saved after an earlier development check. There is also a distinction between excluding people from model training and keeping an evaluation untouched. Some test videos informed earlier design decisions. The final split prevents a person appearing on both sides of training, but it does not erase that earlier use. These limits remain part of the interpretation of the results.
+
+No earlier punch-type classification result on BoxingVI was found in the search checked on 7 November 2026. This project addresses that gap through a model comparison and separate tests of finding and reporting punches. The dated search does not establish that no such work could exist elsewhere.
+
+\section{Methods}
+\label{sec:methods}
+
+I combined existing data and models with methods developed for this project. I reused BoxingVI joint positions and punch labels \cite{kumar2025boxingvi}, Olympic Boxing competition video and labels \cite{stefanski2024boxing}, the ST-GCN++ design and weights pretrained on NTU RGB+D 120 \cite{duan2022pyskl,liu2020ntu120}, the YOLO11 pose model \cite{jocher2024yolo11}, ByteTrack tracking \cite{zhang2022bytetrack}, a face-blurring tool \cite{drawitsch2023deface}, and labelling software \cite{tkachenko2025labelstudio}. I adapted the pretrained network to the project's training setup. I developed the data audit, person split, hand-built features, compact graph model, punch finder, window rule, scoring, full pipeline, track-linking method and identity tests. I also created the labels for my own footage.
+
+Claude, an AI coding assistant, wrote most of the code under my direction and review. I formulated the research questions and made the design decisions. My work also included filming and labelling my footage, viewing all ten BoxingVI videos to identify people, viewing the Olympic Boxing 40-moment completeness sample, answering 100 identity checks on track joins, and labelling sparring footage for the glove test.
+
+\subsection{Data and Its Audit}
+\label{sec:data}
+The released BoxingVI data differs from its description. The benchmark describes 20 source videos, 6{,}915 clips and subject identifiers S1 to S20 \cite{kumar2025boxingvi}. I found 10 videos, V1 to V10, and 4{,}766 pre-cut clips. Table~\ref{tab:audit} records the main differences. No subject identifier accompanies the released clips, so the benchmark's own split by subject cannot be reproduced from those files. Treating the description as a complete account of the release would therefore give both an unavailable split and the wrong clip count.
+
+Each joint contains only $x$ and $y$. The confidence value described by the benchmark is absent. The pre-cut clips are padded with zeros to 25 frames, and 46 to 70\% of each clip is padding. I marked frames as observed or padding and kept this mark alongside the joints. Features and models ignore the padding. I did not invent a confidence value to fill the missing field. This distinction matters because zeros added to make arrays the same length are not observations of a stationary boxer.
+
+V6 has a different role. It contains continuous per-frame pose rather than pre-cut clips, and only hooks and uppercuts are labelled. I exclude it from punch naming and use it to tune and test the finder. Of the pre-cut clips, 9 contain fewer than 2 observed frames and are dropped, leaving 4{,}757 usable clips. The audit consequently determines which examples enter the model comparison and which video supports a separate continuous-event evaluation.
+
+% README.md, "What the release actually contains" (audited 2026-09-02).
+\begin{table}
+    \centering
+    \small
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabular}{@{}lll@{}}
+        \toprule
+                      & Described     & Found            \\
+        \midrule
+        Source videos & 20            & 10               \\
+        Clips         & 6{,}915       & 4{,}766          \\
+        Subject IDs   & S1--S20       & none             \\
+        Joint values  & x, y, score   & x, y             \\
+        Padding       & all 25 frames & 9 of 10 videos   \\
+        \bottomrule
+    \end{tabular}
+    \caption{BoxingVI as described and as released. I use 4{,}757 of the 4{,}766 clips after excluding 9 with fewer than 2 observed frames.}
+    \label{tab:audit}
+\end{table}
+
+\subsection{Splitting by Person}
+\label{sec:split}
+I required that no person appear in both the naming model's training and test data. A clip-level split can put recordings of the same person on both sides and inflate performance \cite{saeb2017usecase,kapoor2023leakage}. Because subject identifiers were missing, I watched all ten videos. V2 and V3 show the same person, as do V1 and V6. Every other video shows a different person.
+
+Training uses V1, V4, V7, V8 and V10: 2{,}970 clips from five people. Testing uses V2, V3, V5 and V9: 1{,}787 clips from three people, or 37.6\% of the clips. The test set extends an earlier selection of V2, V5 and V9 made using label counts alone. I added V3 because it contains V2's person. No other video was selected, and no result on the resulting split existed before it was fixed.
+
+The split nevertheless has a development-history limitation. Earlier design choices used V2, V5 and V9 as validation data. Separating people prevents direct overlap between training and test examples, but it does not make the test set untouched. I retain that qualification when interpreting the results and do not compare scores from the earlier split with those from this split.
+
+\subsection{Naming a Punch}
+\label{sec:naming}
+Naming takes a pre-cut sequence of joints and returns one of six punch types. I read the data with the left hand as lead. Two floors establish what can be achieved without the full movement model. The commonest-type floor always predicts cross, the most common type in the training labels. Cross also comprises 31\% of the test clips, giving this floor accuracy 0.310. The static-pose floor is a small network that sees only the middle observed frame. It measures how much posture alone provides, without a sequence of movement.
+
+I compare a random forest \cite{breiman2001forests} and an SVM \cite{cortes1995svm} using 25 named features. Each hand contributes 11 measurements: maximum reach, reach range, timing of peak reach, maximum and mean speed, maximum acceleration, minimum elbow angle, elbow-angle range, horizontal travel, vertical travel, and their ratio. The remaining features describe which hand moved more, shoulder rotation and clip length. Distances are divided by torso length to reduce dependence on camera distance. Speeds are per frame rather than per second, and the features treat left as lead.
+
+The learned comparisons are a compact spatial-temporal graph convolutional network, ST-GCN \cite{yan2018stgcn}, trained from scratch for 30 epochs, and ST-GCN++ \cite{duan2022pyskl}. I train ST-GCN++ both from scratch and from weights pretrained on NTU RGB+D 120 \cite{liu2020ntu120}. ST-GCN++ uses AdamW, batch size 64, a cosine learning-rate schedule and 20 epochs. Learning rates are 0.001 for pretrained layers and 0.01 for the new output layer. Each model uses seeds 0, 1 and 2; reported scores are their means.
+
+The two ST-GCN++ versions share the network and optimiser, making pretraining the tested difference. The compact ST-GCN has different settings, so comparing it with ST-GCN++ does not isolate architecture. Named features expose the measurements available to the classical models, but feature importance does not establish cause. I retain rear hook as a separate class rather than hiding its failure through merging. On the earlier split, frequency weighting did not help: the weighted forest predicted rear hook 14 times and got 0 right. This is earlier-split evidence, not a result on the final split.
+
+\subsection{Finding Punches}
+\label{sec:finding}
+The finder takes continuous joint positions and returns punch times. For each hand, I subtract the same-side shoulder from the wrist position and divide by body length: the median distance from mid-shoulder to mid-hip. This normalises distance from the camera. I smooth over 0.1 s and calculate speed. Peaks must exceed 3.62 body lengths per second and be separated by at least 0.4 s across both hands together.
+
+I chose the threshold on V6's first half, containing 279 labelled punches; its second half contains 406. The rule has no trained weights. On the tuning half, speed in any direction gave F1 0.549, against 0.462 for speed away from the shoulder. I retained the former. V6 labels only hooks and uppercuts, so this choice may not suit jabs.
+
+Training clips give median punch extents of 1.33 peak widths before the wrist-speed maximum and 1.83 after it, with width measured at half maximum. I apply these ratios to each detection. With at least five detections, all windows use the video's median extent, capped at a training-derived limit; otherwise they use the training window. Each window surrounds its own peak. Against a fixed 0.375 s window, labelled-punch overlap improved by $+0.103$ [$+0.099$, $+0.108$] on V6's second half. The ratios came from training data including V1, which shows V6's person. I also selected the per-video strategy after inspecting V6's second half and V5/V9; this gain is therefore a development result. A later 0.30 s gap between different hands failed its pass mark; I retain 0.4 s.
+
+% Pipeline figure (TikZ, vector). Stages match Methods, The Full Pipeline.
+\begin{figure*}[t]
+    \centering
+    \footnotesize
+    \begin{tikzpicture}[
+        stage/.style={draw, rounded corners=2pt, align=center, text width=2.0cm,
+                      minimum height=1.4cm, inner sep=2pt},
+        user/.style={stage, fill=black!8, minimum height=0.8cm},
+        flow/.style={-{Stealth[length=4pt]}, semithick},
+        node distance=0.36cm]
+        \node[user]  (video)  {Video from\\one camera};
+        \node[stage, right=of video]  (blur)   {Face blur\\(participant and\\own footage)};
+        \node[stage, right=of blur]   (pose)   {Pose: YOLO11,\\17 COCO joints\\per frame};
+        \node[stage, right=of pose]   (find)   {Punch finder:\\wrist-speed peaks,\\0.4\,s apart};
+        \node[stage, right=of find]   (window) {Window: one\\length per video,\\around each peak};
+        \node[stage, right=of window] (name)   {Classifier:\\ST-GCN++,\\six types};
+        \node[stage, right=of name]   (out)    {Punch list (time,\\hand, type),\\summary, overlay};
+        \node[user, below=0.35cm of name] (stance) {Stance\\(entered by user)};
+        \draw[flow] (video) -- (blur);
+        \draw[flow] (blur) -- (pose);
+        \draw[flow] (pose) -- (find);
+        \draw[flow] (find) -- (window);
+        \draw[flow] (window) -- (name);
+        \draw[flow] (name) -- (out);
+        \draw[flow] (stance.east) -| (out.south);
+    \end{tikzpicture}
+    \caption{The full pipeline. Grey boxes are inputs from the user. The stance maps left and right hands to
+    lead and rear; every pipeline run in this paper used an orthodox stance.}
+    \label{fig:pipeline}
+\end{figure*}
+
+\subsection{The Full Pipeline}
+\label{sec:pipeline}
+The full pipeline turns video into punches with times, hands and types, a summary, and an overlay video (Figure~\ref{fig:pipeline}). Faces are blurred before pose estimation for participant and own footage. YOLO11 then estimates 17 COCO joints per frame \cite{jocher2024yolo11,lin2014coco}. The finder selects peaks, the window rule extracts sequences, and the classifier names them. Each stage answers a different question, and a final list depends on the events retained by every preceding stage. The pipeline uses the supplied stance to map left and right to lead and rear. Every reported run used orthodox, so left was lead; southpaws were not tested. Its classifier is pretrained ST-GCN++, seed 0, trained on the earlier video split. V5 and V9, used to score the pipeline, show people it never saw. These results must not be compared directly with the three-seed naming results because the data differ.
+
+BoxingVI supplies AlphaPose joints \cite{fang2023alphapose}, whereas the pipeline uses YOLO11. On 742 punches from V5 and V9, type accuracy was 0.896 with AlphaPose and 0.889 with YOLO11, a difference of $+0.007$ [$-0.009$, $+0.024$]. The interval includes zero; this does not establish equality. I chose YOLO11 because I already knew it. Earlier, blanking joints below confidence 0.3 gave YOLO11 accuracy 0.348 on these same punches. The classifier now retains every detected joint, giving 0.889; undetected joints remain blank. The finder retains its 0.3 cut-off.
+
+The implementation uses Python 3.13, PyTorch 2.13 (CPU build), scikit-learn 1.9, NumPy 2.2, Ultralytics 8.4 for YOLO11 pose and ByteTrack tracking, deface 1.5 for face blurring, ffmpeg 9.0 for video, and Label Studio 1.23 for labelling. I moved the ST-GCN++ network and pretrained weights to plain PyTorch. All training and evaluation ran on one AMD Ryzen 5 9600X desktop CPU with Windows 11. One ST-GCN++ training run with evaluation takes about 70 minutes. Pose extraction ran on a separate GPU machine. The code is open source under AGPL-3.0.
+
+\subsection{Two Boxers}
+\label{sec:two}
+I tested two-person analysis using Olympic Boxing competition footage with punch labels, comprising 29 videos \cite{stefanski2024boxing}, and three sparring videos filmed for the project with consent; Section~\ref{sec:ethics} addresses the publication limits. ByteTrack assigns a track number to each person \cite{zhang2022bytetrack}. These numbers can break or swap when people cross or leave the frame. A linking method joins track pieces into boxer A and boxer B chains. Each detected punch is credited to the person whose wrist is nearest.
+
+I tested headgear colour and exclusion of people outside the ring floor on Olympic Boxing, and glove colour on sparring footage. Their pass marks preceded testing except for the ring-floor bar, saved after an earlier development check. I also checked 100 track joins by hand. Olympic Boxing's terms prohibit redistribution, so I report methods and totals only. Results for these methods appear in Section~\ref{sec:results}.
+
+\section{Evaluation Metrics}
+\label{sec:metrics}
+
+\subsection{Naming}
+Accuracy is the share of test clips whose punch type is named correctly. It is easy to interpret, but common types dominate it. Cross makes up 31\% of the test clips, so always answering cross gives accuracy 0.310. A model's overall accuracy must therefore be read alongside its performance on individual types. In particular, a high score on common punches can coexist with failure on rear hooks.
+
+For class $c$, let $TP_c$ denote true positives, $FP_c$ false positives, and $FN_c$ false negatives. A true positive is a clip correctly named as $c$; a false positive is another type named as $c$; and a false negative is a clip of type $c$ given another name. Precision $P_c$, recall $R_c$ and F1 for the class are \cite{sokolova2009measures}
+\[
+\begin{gathered}
+P_c = \frac{TP_c}{TP_c + FP_c}, \quad R_c = \frac{TP_c}{TP_c + FN_c}, \\
+F1_c = \frac{2 P_c R_c}{P_c + R_c}.
+\end{gathered}
+\]
+Precision asks how often predictions of that class are right. Recall asks how many examples of that class are recovered. F1 combines the two.
+
+Macro F1 is the mean across the six classes, $\frac{1}{6}\sum_c F1_c$, where the sum includes every punch type. Each class contributes equally. Failure on a rare type therefore lowers the score instead of being outweighed entirely by success on common types. Macro F1 is the main metric for Q1 and Q2. I also report F1 for each class. The confusion matrix in Table~\ref{tab:confusion} shows which alternative types the model chooses, distinguishing a wrong hand from a wrong path with the correct hand.
+
+\subsection{Finding and End to End}
+Finding is scored by matching detections to labelled punches within a time tolerance. Each detection can match at most one label, and each label can match at most one detection. Precision is matched detections divided by all detections; recall is matched labels divided by all labels. F1 combines precision and recall as above. This matching evaluates timing rather than the name assigned to the movement.
+
+The tolerance is about $\pm$0.1 s, or 2 to 3 frames, on BoxingVI V5, V6 and V9. The main own-footage results use $\pm$0.2 s, with $\pm$0.1 s also reported. I selected 0.2 s after seeing scores on my first two clips. The third clip was labelled after every rule was fixed, making it the cleaner test. The wider tolerance is consequently a disclosed development choice, rather than an independently established setting.
+
+Precision is a lower bound because some real punches have no label. A correct detection can then be counted as a false alarm. Labels for V5 and V9 cover only part of each video. A low measured precision cannot, by itself, establish that every unmatched detection is wrong.
+
+End-to-end success is the number of punches both found and named correctly, divided by all labelled punches. This is closest to the complete output a user sees. Type accuracy among matched punches leaves out every punch the finder missed, so it can look better while the system still omits many events. I report both measures and keep their denominators explicit.
+
+\subsection{Floors, Intervals and Pass Marks}
+Floors show what can be achieved without the ability under test. For naming, the commonest-type predictor needs no learned movement distinction, while the one-frame model uses posture without motion. For finding, I shift the same detections in time. This preserves their count and spacing while breaking their alignment with labelled punches. Its F1 is 0.353, against 0.318 for random placement, making the shifted detections the harder floor.
+
+All reported intervals are 95\% intervals. Naming gaps use a paired bootstrap over test clips with 2{,}000 resamples \cite{efron1994bootstrap}. Finding uses a bootstrap over 30-second time blocks because nearby punches are not independent \cite{kunsch1989blocks}. This applies to V6 finder F1, V5/V9 precision, recall and matched-punch type accuracy, and the paired fast-combination comparison. For V5/V9, blocks are resampled within each video. The window-overlap interval instead resamples matched punches in pairs. Intervals for sampled shares use the Wilson method \cite{wilson1927interval}. The bootstrap intervals resample clips or time blocks; Wilson intervals do not use resampling. None of these intervals resamples people. Three test people are too few for the intervals to describe boxers in general. 
+
+The pass marks in Table~\ref{tab:gates} were written down and saved before test scoring, following the principle of separating a test's success criterion from its outcome \cite{hofman2023preregistration}. The ring-floor test is the exception: its bar was saved with its code after an earlier check on development videos. It stopped during development. Naming and the main finding results have floors, not pass marks. I do not retrospectively describe those comparisons as tests against predefined adoption criteria.
+
+\subsection{Metrics Not Used}
+I omit weighted F1 because common classes could hide the rear-hook failure that macro F1 exposes. Frame-level accuracy is also unsuitable: most frames contain no punch, so repeatedly answering no punch would score well. I do not use mean average precision at overlap thresholds \cite{heilbron2015activitynet}, because the finder is a rule rather than a ranked detector, and most own-footage labels are single clicks rather than spans. Cohen's kappa measures agreement \cite{cohen1960kappa}, but each label set had one labeller, so agreement between people is unknown. Count error alone is insufficient because misses and false alarms can cancel: on V5 and V9 the count ratio is 0.92 while recall is 0.585. The same approximate total can therefore conceal a different list of events. These omissions keep the evaluation focused on the decisions the system actually makes: which events it finds, which types it assigns, and which person receives a count.
+
+The dataset authors supplied the BoxingVI labels. I labelled my three clips using the labelling tool cited in Methods \cite{tkachenko2025labelstudio}; the third clip, containing 149 punches, took 56 minutes. I also answered same, different or cannot tell for 100 track joins. Each label set had one labeller, and agreement between two people was not measured.
+
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{Naming}
+The pretrained model names punches above both floors, but its success varies across types. Table~\ref{tab:naming} reports means for seeds 0, 1 and 2 on 1{,}787 test clips. Pretrained ST-GCN++ reaches accuracy 0.772 and macro F1 0.633. The one-frame floor reaches accuracy 0.488 and macro F1 0.264, giving an accuracy gap of 0.284. The commonest-type floor reaches accuracy 0.310 and macro F1 0.079. These comparisons answer Q1 positively within this test set. They also show why the one-frame comparison matters: posture alone provides much of the answer, so performance above a constant prediction is not enough to demonstrate useful movement classification.
+
+ST-GCN++ trained from scratch does not beat the one-frame floor on accuracy: 0.483 against 0.488. It does exceed that floor on macro F1, at 0.426 against 0.264. Pretraining is the tested difference between the two ST-GCN++ versions, whose macro F1 scores are 0.633 and 0.426. The compact ST-GCN trained from scratch reaches accuracy 0.365 and macro F1 0.222. Its different settings prevent interpreting the gap to ST-GCN++ as an isolated effect of architecture. The results support the pretrained setup used here, rather than a general ranking of graph-network designs.
+
+For Q2, the random forest reaches accuracy 0.674 and macro F1 0.494, while the SVM reaches 0.654 and 0.509. The pretrained model's macro F1 advantage over the forest is $+0.135$ [$+0.104$, $+0.164$], $+0.159$ [$+0.128$, $+0.189$] and $+0.124$ [$+0.095$, $+0.155$] for seeds 0, 1 and 2. Every interval excludes zero. No interval was computed against the SVM, despite its higher macro F1 among the feature models. Thus the interval evidence concerns the forest comparison specifically. The forest's rear-hook F1 is 0.000: it gets no rear hooks right. Named measurements make the representation inspectable, but that property does not compensate for this class-level failure.
+
+The pretrained model's mean F1 is 0.901 for cross, 0.825 for jab, 0.668 for lead hook, 0.579 for lead uppercut, 0.197 for rear hook, and 0.628 for rear uppercut. Rear hook remains the weakest type. Of 82 rear hooks, the model names 11, 9 and 9 correctly across the seeds. It instead names 69, 69 and 71 as a cross or rear uppercut. These errors usually retain the correct hand while choosing the wrong path.
+
+Wrong-hand errors are comparatively uncommon. Only 26, 64 and 31 of the models' 394, 384 and 443 errors change the hand; about 90\% retain it. Lead and rear hooks are confused only 2, 3 and 1 times for seeds 0, 1 and 2, respectively. The evidence therefore does not support describing their distinction as the central failure. In seed 0, 68 of 139 lead uppercuts are named as lead hooks, exceeding the 63 correct answers in Table~\ref{tab:confusion}. Correct lead-uppercut counts vary substantially across seeds, at 63, 121 and 80, so this single confusion matrix should not carry a strong general claim. Aggregate scores alone would obscure this variation in the errors.
+
+Depth loss in two-dimensional joints might help explain confusion between paths made by the same hand. The tests do not separate that explanation from camera angle, one person's style, label errors, or the small rear-hook test group. These remain competing explanations. The measured finding is the error pattern, not its cause. Likewise, the naming results establish performance on these held-out people under the disclosed development history; they do not establish performance across boxers generally.
+
+% Rows 1f and 1h for commonest, static pose, random forest and pretrained ST-GCN++.
+% The other three rows are in the same seed files but have no RESULTS.md row (PLAN.md, section 7).
+\begin{table}
+    \centering
+    \small
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabular}{@{}lrr@{}}
+        \toprule
+        Method                     & Accuracy & Macro F1 \\
+        \midrule
+        Commonest type             & 0.310    & 0.079    \\
+        Static pose (one frame)    & 0.488    & 0.264    \\
+        Random forest              & 0.674    & 0.494    \\
+        SVM                        & 0.654    & 0.509    \\
+        Compact ST-GCN, scratch    & 0.365    & 0.222    \\
+        ST-GCN++, scratch          & 0.483    & 0.426    \\
+        ST-GCN++, pretrained       & \textbf{0.772} & \textbf{0.633} \\
+        \bottomrule
+    \end{tabular}
+    \caption{Punch naming on 1{,}787 held-out clips from three people. Values are means over seeds 0, 1 and 2. Some test videos informed earlier design choices.}
+    \label{tab:naming}
+\end{table}
+
+% Seed 0, pretrained ST-GCN++ (row 1g's run). Rows are true types, columns are predicted types.
+\begin{table}
+    \centering
+    \small
+    \renewcommand{\arraystretch}{1.12}
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{@{}lrrrrrr@{}}
+        \toprule
+        True $\backslash$ named & Cr & Ja & LH & LU & RH & RU \\
+        \midrule
+        Cross (Cr)         & 546 & 1   & 1   & 1  & 2  & 3   \\
+        Jab (Ja)           & 4   & 485 & 96  & 18 & 0  & 4   \\
+        Lead hook (LH)     & 1   & 36  & 182 & 5  & 1  & 0   \\
+        Lead uppercut (LU) & 2   & 6   & 68  & 63 & 0  & 0   \\
+        Rear hook (RH)     & 42  & 0   & 1   & 1  & 11 & 27  \\
+        Rear uppercut (RU) & 56  & 2   & 1   & 6  & 9  & 106 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Pretrained ST-GCN++ confusion matrix for seed 0, not a mean across seeds. Rows are true types and columns are predicted types.}
+    \label{tab:confusion}
+\end{table}
+
+\subsection{Finding}
+The wrist-speed rule finds labelled punches above the time-shifted floor on V6, but only partly. On the test half, containing 406 labelled punches, recall is 0.741 at about $\pm$0.1 s. F1 is 0.571 [0.472, 0.654], against 0.353 for the time-shifted detections in Table~\ref{tab:pipeline}. The comparison matters because shifting preserves how many detections the rule produces and their spacing. The floor therefore asks whether the detected times are useful beyond that event pattern alone.
+
+This answers Q3 within a narrow setting. The test contains one person, and V6 labels only hooks and uppercuts. There are no labelled jabs or crosses in this evaluation. A rule that works above its floor here has not thereby shown that it finds every punch type equally well. The threshold was selected on V6's first half, so the test half also shares its recording and person with the tuning data.
+
+Missing labels further complicate precision. Real punches without labels count as false alarms, making measured precision too low. The score should consequently be interpreted as performance against the available labels, with that limitation attached. It would be equally unjustified to assume every unmatched detection is a real punch. This result supports a limited positive answer about timing on V6, while leaving the complete system to be evaluated separately. The next test combines finding and naming on continuous footage and exposes the practical cost of punches the finder misses.
+
+\subsection{End to End}
+On V5 and V9, containing 742 labelled punches from two people unseen by the pipeline, finding accounts for most end-to-end loss. Recall is 0.585 [0.530, 0.641], and precision is 0.633 [0.552, 0.706], a lower bound because labels are incomplete. Type accuracy on the 434 matched punches is 0.811 [0.754, 0.868]. The pipeline finds and names 352 of 742 correctly, or 0.474. It misses 308 punches and finds but misnames 82. The larger loss therefore occurs before classification. Table~\ref{tab:pipeline} keeps these different denominators visible.
+
+Only 84 of 264 jabs are found, or 0.32. The 0.4 s minimum gap across both hands might merge a fast jab and cross into one detection. Camera angle, small wrist motion on a jab, occlusion and label timing are other possible causes. V9 is harder overall, so the gap alone is not a sufficient explanation. The matched-punch accuracy of 0.811 must not be ranked against the naming result of 0.772: the checkpoint and evaluation data differ.
+
+My own footage contains one orthodox boxer, me, across three clips. At $\pm$0.2 s, the pooled finder recovers 187 of 236 labels (0.792), and 187 of 245 detections are punches (0.763). Types are correct for 138 of 187 matches (0.738). At $\pm$0.1 s, it finds 147 of 236 labels; 147 of 245 detections are real, and 114 of 147 matched types are correct. The difference shows how the allowed timing tolerance changes the reported outcome.
+
+The third clip was labelled after every rule was fixed and is the cleaner test. At $\pm$0.2 s it finds 117 of 149 punches, with 117 of 162 detections real. Types are correct for 87 of 117 matches: 0.744 against a commonest-type floor of 0.248. This is still one person who built the tool. It does not show performance on other people. The own-footage and BoxingVI blocks therefore describe separate evaluations, not scores to rank as though the underlying examples were interchangeable.
+
+% Rows 3, 5a, 5b, 5c, 6g. The own-footage rows are ONE boxer.
+\begin{table}
+    \centering
+    \small
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabular}{@{}lr@{}}
+        \toprule
+        Measure & Value \\
+        \midrule
+        \multicolumn{2}{@{}l}{\textit{Finder, V6 test half (406 punches)}} \\
+        Recall                        & 0.741 \\
+        F1 [95\% interval]            & 0.571 [0.472, 0.654] \\
+        Time-shifted floor, F1        & 0.353 \\
+        \midrule
+        \multicolumn{2}{@{}l}{\textit{End to end, V5 and V9 (742 punches)}} \\
+        Recall                        & 0.585 [0.530, 0.641] \\
+        Precision (lower bound)       & 0.633 [0.552, 0.706] \\
+        Type accuracy, 434 matched    & 0.811 [0.754, 0.868] \\
+        Found and named right         & 352 of 742 (0.474) \\
+        Jabs found                    & 84 of 264 (0.32) \\
+        \midrule
+        \multicolumn{2}{@{}l}{\textit{Own footage, one boxer, $\pm$0.2 s}} \\
+        Labelled punches found        & 187 of 236 (0.792) \\
+        Detections that are punches   & 187 of 245 (0.763) \\
+        Type right, matched           & 138 of 187 (0.738) \\
+        \bottomrule
+    \end{tabular}
+    \caption{Finding and pipeline results. The three blocks use different footage and must not be ranked directly. Intervals are 95\%. Own footage contains one boxer, the author.}
+    \label{tab:pipeline}
+\end{table}
+
+\subsection{Pass Marks That Failed}
+The identity tests do not support per-boxer reporting. Of 100 manually checked track joins, 98 were decided and 64 linked different people: 0.653 [0.555, 0.740]. Rates were 0.510 for short gaps and 0.796 for long gaps. A model estimate, not a measurement, places 45.7\% of credited punches on the wrong person. I therefore neither score nor report per-boxer sparring counts.
+
+Table~\ref{tab:gates} gives the failed bars. Headgear colour read opposite colours in 277 of 333 decided pairs (0.832), below 0.90. Glove colour was right in 28 of 28 decided moments but decided only 28 of 44 on one test video, below the required 30, and 0 of 50 on the other. Even the best ring-floor setting lost 2.0\% of credited punches (8 of 392), above the 0.5\% limit. It stopped on development videos and was never run on held-out videos.
+
+On my footage, exact recovery of combinations was 2 of 19, equal to the floor's bar of 0.105 rather than above it. Of those combinations, 17 contain a gap shorter than 0.4 s. On held-out V2, V3, V5 and V9, reducing the between-hand gap to 0.30 s and raising the speed threshold to 3.7 body lengths per second changed F1 by $-0.001$ [$-0.011$, $+0.010$], failing the required interval above zero. Recall increased by $+0.030$ [$+0.016$, $+0.045$], while precision fell by $-0.012$ [$-0.021$, $-0.003$]. End to end on V5 and V9, it named 33 more punches correctly, 385 against 352 of 742. That was not the adoption bar; the change remains future work.
+
+% Row 13a; rows 12a-12b; N1; N2; N3 and row 10a. Row 11a is a measurement, so it is not in this table.
+\begin{table*}
+    \centering
+    \small
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabularx}{\textwidth}{@{}l>{\raggedright\arraybackslash}Xll@{}}
+        \toprule
+        Question & Pass mark (first bar that failed) & Result & Verdict \\
+        \midrule
+        Fast combinations  & F1 change above 0, interval excludes 0 & $-0.001$ [$-0.011$, $+0.010$] & Fail \\
+        Punch combinations & Exact recall above shuffled floor, 0.105 & 2 of 19 (0.105) & Fail \\
+        Headgear colour    & At least 0.90 opposite & 277 of 333 (0.832) & Fail \\
+        Glove colour       & At least 30 moments decided, in each of 2 videos & 28 of 44; 0 of 50 & Fail \\
+        Ring-floor filter  & At most 0.5\% of credited punches lost & 2.0\% (8 of 392) & Stopped in development \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Failed pass marks; each saved test plan contains all of its bars. The ring-floor bar was saved after an earlier development check, and that method stopped before held-out testing.}
+    \label{tab:gates}
+\end{table*}
+
+\subsection{Limitations and Other Explanations}
+The naming results concern three test people, which limits any claim about boxers generally. Excluding a person from training is necessary for the intended question, but it does not by itself make an evaluation independent of development. V2, V5 and V9 informed earlier design choices. This history qualifies the interpretation of the held-out scores, consistent with concerns about matching evaluation to use and avoiding leakage \cite{saeb2017usecase,kapoor2023leakage}. The intervals over clips cannot supply the missing variation across a broader group of people.
+
+Labels also limit what the scores measure. Each label set had one labeller, and agreement between people was not measured. Some real punches have no label. The lower-bound interpretation of precision addresses that missing-label problem, but does not establish which unmatched detections are correct. It also does not resolve possible mistakes in the supplied type labels. The competing explanations for difficult classes remain unseparated by these experiments.
+
+Several representation choices constrain transfer. Hand-built speed features are per frame, not per second, while videos range from 24 to 30 frames per second. The same punch can therefore produce different feature values. The features and trained models assume left is lead. All training and test boxers were checked as orthodox, and all reported pipeline runs used orthodox; southpaws remain untested. BoxingVI consists of coaching and tutorial videos rather than phone recordings of ordinary boxers. Results on that footage cannot substitute for testing the intended recording setting across more people.
+
+V1 has joint positions that do not align with its source video. This does not affect naming, which uses only joints and labels, but it matters when reasoning across those representations. The pipeline also uses a checkpoint trained on the earlier split. Its end-to-end results and the final three-seed naming results must therefore remain separate. Combining their strongest scores would not describe any single evaluated system.
+
+Finally, there was no user study. The reported measurements concern event times, types and identity, rather than usefulness to a coach or boxer. A list can be measurable without being useful for scouting or training. The experiments identify what the current system does and where it fails; they do not establish that its report improves a sporting decision.
+
+\section{Ethical Considerations}
+\label{sec:ethics}
+
+\subsection{Participants and Consent}
+The sparring videos (Section~\ref{sec:two}) show three adult participants; my other recordings show only me. Occidental College's Human Subjects Research Review Committee approved the study (protocol FA26-22-NG), and an amendment approved filming at the gym where the participants train. The gym's owner gave permission to film there. Each participant signed a written consent form before filming and could withdraw, or have any round excluded, at any time. The consent form describes a study of feints; my faculty supervisor approved using the same videos for the glove-colour identity test. Three steps differed from the approved procedure: the coach operated the camera, the files reached me through a cloud drive, and the camera recorded sound. I reported these differences to my supervisor, deleted the cloud copy, and processed no audio. The footage is stored only on my own encrypted computer and is not released.
+
+I blurred faces before pose estimation, but this process did not find every face. In my first two clips, no face was found in 3.8\% of frames in one and 31.7\% in the other. Reporting only the smaller figure would hide the variation between recordings. These results limit what can be claimed about the privacy protection supplied by blurring. They do not establish that every person was concealed throughout the footage.
+
+Research on face obfuscation in image classification \cite{yang2022faceobfuscation} does not show what blurring does to pose estimation. I therefore do not use those findings to claim that the pose stage is unaffected. Joint positions also retain information about how someone moves, so removing facial detail does not make the derived movements anonymous. Participant video and joints are not released. Local processing and restricted release address parts of the privacy problem, but neither establishes that the representation contains no identifying information.
+
+\subsection{Bias and Representation}
+Three test people cannot establish equal performance across gender, skin tone, body type, skill, disability or fighting style. The release provides no subject information with which to check these gaps. Dataset documentation and the conditions under which data is collected matter when interpreting such omissions \cite{paullada2021data,gebru2021datasheets}. An aggregate result can describe the evaluated examples while leaving its distribution across groups unknown. I therefore do not present the naming score as evidence of equal performance.
+
+Research demonstrating large group differences in other systems explains why group-level evaluation matters \cite{buolamwini2018gender}. It does not establish that this boxing system has the same bias, or identify which groups it would serve least well. Those questions were not measured. The appropriate limit is the absence of evidence about representation and group outcomes.
+
+Stance supplies a concrete untested case. I checked the BoxingVI training and test videos: all boxers were orthodox, as was the single boxer in my own footage, so the features and trained models assume left is lead. Although the pipeline uses the supplied stance to map hands, every reported run used orthodox. Southpaws and mirrored videos remain outside the evaluation; supplying a different stance does not establish that models trained without southpaws will work for them.
+
+\subsection{Surveillance, Access and Safety}
+Scouting raises questions beyond whether a punch is recognised correctly. An opponent being studied did not necessarily agree to that analysis, and a coach could use punch counts when judging or selecting athletes. Work on biometric technologies in professional sport identifies the importance of such uses and relationships \cite{karkazis2017tracking}. I keep processing on the user's own computer, but that design choice does not determine how someone uses a report. The tool should not be presented as a judging or selection system. Moving a technical tool beyond the social setting for which it was built creates additional risks \cite{selbst2019fairness}.
+
+One phone costs less than special sensors, but the work still required a computer and time for training. Use requires video, technical skill and English instructions. These requirements may limit access for gyms with less money or staff; that is a concern inferred from the workflow, not a measured finding about gyms. Releasing code under AGPL-3.0 helps others inspect and use it, but does not remove those practical barriers. The ordinary-camera input addresses one part of access rather than making the whole workflow equally available.
+
+Loosemore and colleagues systematically reviewed observational studies of amateur boxing and found that the evidence was generally poor \cite{loosemore2007amateur}. Among the better-quality studies, 4 of 17 found any sign of chronic traumatic brain injury, in a minority of boxers; the review concluded that there was no strong evidence of a link with amateur boxing, which does not establish safety. Nothing in this project measures a reduction in injury. A report about punch times and types should not be described as making boxing safer. The detection and identity failures also limit its use.
+
+\subsection{Data Rights and Availability}
+The BoxingVI authors permitted academic use conditional on citation, and I committed to returning the baselines \cite{kumar2025boxingvi}. I do not redistribute their clips or joints; readers must obtain them from the authors. Olympic Boxing's terms prohibit redistribution, so I report methods and totals only \cite{stefanski2024boxing}.
+
+The pretrained weights come from the PYSKL model zoo, whose code uses Apache 2.0; no separate weight licence was found \cite{pysklproject}. Their training dataset, NTU RGB+D 120, permits academic research use only \cite{ntuterms}. I use the weights for non-commercial academic research and do not redistribute them. Participant video, joints and labels remain private. The release contains code, tests, pass-mark documents and the table of reported numbers; the three seed result files, own-footage labels and trained pipeline checkpoint are not released at this time. Access to the code therefore does not provide every research input. These restrictions keep the availability claim separate from permission to redistribute data or weights.
+
+\section{Conclusion}
+\label{sec:conclusion}
+On BoxingVI \cite{kumar2025boxingvi}, the naming model beats the one-frame floor for unseen people, with accuracy 0.772 against 0.488. This answers Q1 within the evaluated group, unevenly: rear hooks remain difficult. For Q2, hand-built features cost macro F1 relative to pretrained ST-GCN++, whose advantage over the random forest ranges from $+0.124$ to $+0.159$. These are comparisons of the evaluated models, rather than a general price attached to explainability.
+
+For Q3, finding is the full pipeline's bottleneck. Most end-to-end loss comes from punches that are never found, so accuracy on matched punches alone overstates the complete system's success. Q4 remains unresolved. Track linking is unreliable: 0.653 of decided, checked joins connect different people, and the three identity methods fail their pass marks. The ring-floor method stopped during development.
+
+The next step is a finder evaluated first on punches both found and named correctly, rather than F1 alone. Identity work should examine the person rather than only kit colour. Broader evaluation needs more people with stance recorded, followed by RGB or three-dimensional pose for rear hooks and feint labels from two labellers. With reliable finding and identity, the punch list could then feed the scouting report described in the introduction: a fighter's style, common punches and combinations. These directions address the observed limits; the current results do not establish a reliable scouting or per-boxer reporting tool.
+
+\printbibliography
+
+\onecolumn
+\appendix
+
+\section{Replication Instructions}
+\label{app:replication}
+The code is at \url{https://github.com/bng11299/boxing-analysis}. The version described in this paper is the tag \texttt{paper-2026-12-07}. Runnable scripts are in \texttt{cli/}. The older tag \texttt{results-freeze-2026-11-06} froze the reported results before a reorganisation; at that tag the same scripts are in the repository root, so the \texttt{cli\textbackslash} prefix in the commands below must be dropped there.
+
+I used Windows 11 with Windows PowerShell, Git, Python 3.13.15 and ffmpeg 9.0.1. The setup script installs pinned packages: torch 2.13.0+cpu, numpy 2.2.6, scikit-learn 1.9.0, scipy 1.18.0, pandas 2.3.3, openpyxl 3.1.5, joblib 1.5.3 and threadpoolctl 3.6.0 for the pipeline; deface 1.5.0 and opencv-python 5.0.0.93 for face blurring; and ultralytics 8.4.171, torchvision 0.28.0 and lap 0.5.13 for pose estimation. I made labels in Label Studio 1.23. Everything except pose estimation runs on a CPU. Only Windows has been tested. Replication has three levels, and each proves a different thing.
+
+\paragraph{Level 1: no data.} This level shows that the code installs and its tests pass. It says nothing about boxing. From the repository root:
+{\footnotesize
+\begin{verbatim}
+powershell -ExecutionPolicy Bypass -File scripts\setup-env.ps1 -Torch cpu -NoPose
+.\.venv\Scripts\python.exe tests\test_pipeline.py
+.\.venv\Scripts\python.exe cli\run_baseline.py --synthetic
+\end{verbatim}
+}
+The test suite should end with the line \verb|=== 351 passed, 0 failed ===|. The synthetic run trains on generated skeletons and should end with \verb|not written: synthetic run without --allow-synthetic|, because the script refuses to save numbers from generated data as results. I ran these three commands in a fresh clone on 5 December 2026 and got both lines.
+
+\paragraph{Level 2: BoxingVI.} This level reproduces Table~\ref{tab:naming} and its intervals. Request the data from the BoxingVI authors and place \texttt{Skeleton\_data/} and \texttt{Annotation\_files/} under \texttt{data/}. Download the ST-GCN++ joint weights pretrained on NTU RGB+D 120 from the PYSKL model zoo:
+{\footnotesize
+\begin{verbatim}
+https://download.openmmlab.com/mmaction/pyskl/ckpt/stgcnpp/stgcnpp_ntu120_xsub_hrnet/j.pth
+\end{verbatim}
+}
+Save it under the name below. The second line is the file's SHA-256, which the code checks:
+{\footnotesize
+\begin{verbatim}
+weights\stgcnpp_ntu120_xsub_hrnet_j.pth
+c6e074210fa30c01081460665ce9c1c221ba4a60d7eeb10456cde6e8ac40486e
+\end{verbatim}
+}
+The NTU RGB+D 120 terms allow academic research use only, so the weights must not be committed or redistributed. Then train the three seeds:
+{\footnotesize
+\begin{verbatim}
+$py = ".\.venv\Scripts\python.exe"
+$w  = "weights\stgcnpp_ntu120_xsub_hrnet_j.pth"
+foreach ($s in 0, 1, 2) {
+  $a = @("--data", "data", "--stgcnpp", "both", "--pretrained", $w,
+         "--stgcnpp-epochs", "20", "--seed", $s, "--out", "results\sweep\seed$s.json")
+  & $py cli\run_baseline.py @a
+}
+\end{verbatim}
+}
+Each seed takes about 70 minutes on the CPU described in Methods. Training was deterministic on that machine; another CPU or PyTorch build may change the last digits. I did not re-run this level in the fresh clone; the reported numbers come from the seed runs of 27 October 2026.
+
+\paragraph{Level 3: private inputs.} The pipeline, own-footage and Olympic Boxing results need inputs that are not public. The trained pipeline checkpoint is not released at this time; its SHA-256 is below, so that a copy can be identified:
+{\footnotesize
+\begin{verbatim}
+32c1982d91a9a935e2ee4b6ab57e3275ed4faa619e2ee0ff7aab63db302d57e3
+\end{verbatim}
+} My own footage and its labels are private. Olympic Boxing video and labels must be requested from their authors, under their terms. The sparring video is private and not available. The file \texttt{docs/RESULTS.md} lists every reported number with the command that produced it, so these results can be traced to the code even where their inputs cannot be shared.
+
+\section{Code Architecture Overview}
+\label{app:architecture}
+The research code has three main layers: runnable scripts in \texttt{cli/}, shared logic in \texttt{src/boxingvi/}, and plain-script test suites in \texttt{tests/}. Scripts call the shared modules and other scripts; tests check both layers.
+
+The \texttt{cli/analyse\_clip.py} entry point connects a pose file in \texttt{.npz} format, detected punches in CSV, and classified punches in CSV. Companion JSON files record provenance and window settings. Outputs include a spreadsheet, summary and overlay video. Intermediate files permit separate inspection and testing.
+
+The \texttt{data} module loads BoxingVI and defines person splits; \texttt{features} computes the 25 hand-built measurements. The \texttt{stgcn} and \texttt{stgcnpp} modules contain graph models. Pose extraction belongs to \texttt{pose\_yolo}, finding and matching to \texttt{punchfind}, and windows and naming to \texttt{classify}. The \texttt{report} module creates outputs, \texttt{stats} supplies paired bootstrap intervals, and \texttt{linking} and \texttt{boxers} handle two-boxer tracking. Wilson intervals are implemented in the relevant evaluation modules.
+
+The BoxingVI loader rejects invalid third-party input early. The full pipeline stages outputs until processing succeeds and rolls back ordinary publication failures; if rollback itself fails, staging remains for recovery. Tests check invalid inputs as well as successful execution.
+
+A new classifier belongs in \texttt{src/boxingvi/}, with a training and evaluation arm in \texttt{cli/run\_baseline.py} and checks in \texttt{tests/test\_pipeline.py}. A new finder rule belongs in \texttt{src/boxingvi/punchfind.py}, with corresponding tests in \texttt{tests/test\_hands.py} or \texttt{tests/test\_fast\_combinations.py}; its pass mark must be fixed under \texttt{docs/gates/} before held-out scoring.
+
+On one clip, 26 of 41 predictions were lead uppercuts. I initially suspected windows, then pose estimation. A separately planned comparison on 742 V5/V9 punches found accuracy 0.896 with AlphaPose and 0.348 with YOLO11. In \texttt{src/boxingvi/classify.py}, a copied finder threshold blanked joints below confidence 0.3: about 5\%, mostly an obscured ear or eye. Training skeletons retained all 17 joints; synthetic tests used confident joints. Setting \texttt{CLASSIFY\_MIN\_CONF = 0} retained detected joints and restored YOLO11 accuracy to 0.889; undetected joints remain blank. Tests in \texttt{tests/test\_classify.py} check unsure and undetected joints, the default, and the old threshold as a control. The finder retains 0.3 because a jumping, guessed wrist resembles a punch. The failure exposed different needs hidden behind a shared default.
+
+The many Olympic Boxing test modules remain an awkward part of the organisation.
+
+\end{document}

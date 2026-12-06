@@ -27,7 +27,7 @@ judgments made on one audit sample applied to another.
   with the least total distance to span middles. Both attributions are reported. `classify_punches.py
   --labels` and `eval_classify_v6.py` still attribute with `punchfind.match` (not changed here).
 - **Audit:** 50 far detections (> 0.3 s from every label) and 10 matched controls, shuffled, judged blind
-  from frame strips. Controls 9 of 10 punches, 1 unclear, 0 missed.
+  from frame strips by an AI model (Claude), not by a person. Controls 9 of 10 punches, 1 unclear, 0 missed.
 - **Test:** 66 checks; 24 mutants, one survived (per-type hits credited to the detection's block: no
   fixture straddled a block edge) and got one.
 - **Review: FIX FIRST.** B1 judgments bound only to a key file any run could rewrite: stale judgments
@@ -77,6 +77,6 @@ judgments made on one audit sample applied to another.
 - **Stance:** the finder's hand read as orthodox lead/rear matches the label's side on 95.2% (V5) and
   94.9% (V9) of matches: consistent with orthodox, or with a southpaw in mirrored footage. Unverified.
 - **Residual, accepted:** the per-clip cut was chosen on these videos; V2 excluded (O61); coaches'
-  YouTube footage, not phone footage; one judge (a reviewer) from strips; main's key-on-disk and re-render
+  YouTube footage, not phone footage; one judge (an AI model, Claude) from strips; main's key-on-disk and re-render
   paths are exercised by the real run, not by unit tests.
 

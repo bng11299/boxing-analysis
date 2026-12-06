@@ -129,6 +129,9 @@ hand labels, one annotator; not reproducible from a clone (the answers are Olymp
    out-dir has the same digest. C7 copies the judged run's key into the new out-dir; it passes only
    because this run drew the identical sample. Without `--judgments`, C6's file is identical to the
    earlier `pipeline_v5v9.json` except for the audit block and one description string.
+   **Who judged (corrected 2026-11-30):** one judge, an AI model (Claude), from still-frame strips,
+   recorded as blind to which rows were controls. No person judged these rows, and there was no second judge. The numbers
+   are unchanged. The audits in rows 7j and 11a were judged by Brendan.
 3. **IMG_4406 type accuracy, 0.886 → 0.857.** #22 measured it on its branch, where
    `classify_punches.py --labels` paired detections with labels by `punchfind.match` (greedy, spans
    taken by end). #23, merged first, switched that pairing to `match_nearest` (least total distance
@@ -319,8 +322,8 @@ python cli/eval_pipeline_v5v9.py ...C6's arguments... --out-dir results/repro/e2
 python cli/find_punches.py --pose results/ingest/CLIP.pose.npz --labels data/own/CLIP.labels.json --unclear not-a-punch --rule results/repro/punch_finder_v6.json --out-dir results/repro/own_tol0.2
 python cli/classify_punches.py --pose results/ingest/CLIP.pose.npz --punches results/repro/own_tol0.2/CLIP.punches.csv --classifier weights/classifier/stgcnpp-boxingvi-seed0.json --stance orthodox --labels data/own/CLIP.labels.json --unclear not-a-punch --rule results/repro/punch_finder_v6.json --extent results/repro/punch_extent.json --out-dir results/repro/own_tol0.2
 # C9  own footage at +-0.1 s: the same two main()s with punchfind.POINT_TOL_S = 0.1 (no CLI flag exists; this is how #22 scored it)
-python -c "import sys; sys.path[:0]=['src','.']; from boxingvi import punchfind; punchfind.POINT_TOL_S=0.1; import find_punches; sys.exit(find_punches.main(sys.argv[1:]))" ...C8's find arguments... --out-dir results/repro/own_tol0.1
-python -c "import sys; sys.path[:0]=['src','.']; from boxingvi import punchfind; punchfind.POINT_TOL_S=0.1; import classify_punches; sys.exit(classify_punches.main(sys.argv[1:]))" ...C8's classify arguments, punches from own_tol0.1... --out-dir results/repro/own_tol0.1
+python -c "import sys; sys.path[:0]=['src','cli']; from boxingvi import punchfind; punchfind.POINT_TOL_S=0.1; import find_punches; sys.exit(find_punches.main(sys.argv[1:]))" ...C8's find arguments... --out-dir results/repro/own_tol0.1
+python -c "import sys; sys.path[:0]=['src','cli']; from boxingvi import punchfind; punchfind.POINT_TOL_S=0.1; import classify_punches; sys.exit(classify_punches.main(sys.argv[1:]))" ...C8's classify arguments, punches from own_tol0.1... --out-dir results/repro/own_tol0.1
 # C10 Olympic crediting (row 7a); T = a folder holding the 29 <id>.tracks.npz (here a copy, results/repro/olympic_tracks)
 python cli/olympic_attribute.py --data data/olympic --tracks T --out results/repro/olympic_attribution.json
 # C11 linking (row 7b)
