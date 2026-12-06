@@ -9,6 +9,12 @@ over the files in paper\ first. Nothing else in the zip is used. The zip itself 
 (paper\.gitignore blocks *.zip).
 
 Runs pdflatex, biber, pdflatex, pdflatex, then prints the page count and every warning from the final pass.
+
+Overleaf: the free plan's time limit has no room for biber, so the Overleaf project holds overleaf\latexmkrc
+(it turns biber off) and a copy of the bibliography named output.bbl (Overleaf's job name is "output").
+This script writes that copy to overleaf\output.bbl. After any change to a \cite or references.bib, upload
+it to Overleaf again (File > Upload file, overwrite). The latexmkrc stays out of paper\ itself, because the
+Makefile's latexmk would read it and skip biber too.
 #>
 param([string]$Zip)
 $ErrorActionPreference = 'Stop'
@@ -53,4 +59,6 @@ try {
     "built document.pdf: $pages pages in $([int]$sw.Elapsed.TotalSeconds) s"
     $warn = Select-String -Path 'document.log' -Pattern 'LaTeX Warning|Package \w+ Warning|Overfull|^!' | ForEach-Object { $_.Line }
     if ($warn) { "warnings in the final pass:"; $warn } else { "no warnings in the final pass" }
+    Copy-Item -LiteralPath 'document.bbl' -Destination (Join-Path $paper 'overleaf\output.bbl') -Force
+    "wrote overleaf\output.bbl (upload it to Overleaf after any citation change)"
 } finally { Pop-Location }
