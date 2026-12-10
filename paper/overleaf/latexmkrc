@@ -1,4 +1,0 @@
-# Overleaf free plan: skip biber and use the uploaded output.bbl (Overleaf's job name is "output").
-# Make it with paper/build.ps1, then upload paper/document.bbl renamed to output.bbl
-# after changing any \cite or references.bib.
-$bibtex_use = 0;
